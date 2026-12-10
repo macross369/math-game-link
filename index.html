@@ -220,7 +220,7 @@
                     </div>
                     
                     <div class="flex justify-center items-center gap-2">
-                        <input type="number" id="manual-input" placeholder="答案" class="w-28 p-2.5 border border-gray-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none text-center text-xl font-bold bg-white" onkeydown="if(event.key==='Enter') submitManualAnswer()">
+                        <input type="number" id="manual-input" placeholder="答案" oninput="checkAutoSubmitPersonal()" class="w-28 p-2.5 border border-gray-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none text-center text-xl font-bold bg-white" onkeydown="if(event.key==='Enter') submitManualAnswer()">
                         <button onclick="submitManualAnswer()" class="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl transition flex items-center gap-1.5 shrink-0">
                             <i class="fa-solid fa-paper-plane"></i> 送出
                         </button>
@@ -653,7 +653,7 @@
                     </div>
 
                     <div class="flex justify-center items-center gap-2">
-                        <input type="number" id="comp-manual-input" placeholder="答案" class="w-28 p-2.5 border border-gray-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none text-center text-xl font-bold bg-white" onkeydown="if(event.key==='Enter') submitCompManualAnswer()">
+                        <input type="number" id="comp-manual-input" placeholder="答案" oninput="checkAutoSubmitComp()" class="w-28 p-2.5 border border-gray-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none text-center text-xl font-bold bg-white" onkeydown="if(event.key==='Enter') submitCompManualAnswer()">
                         <button onclick="submitCompManualAnswer()" class="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl transition flex items-center gap-1.5 shrink-0">
                             <i class="fa-solid fa-paper-plane"></i> 送出
                         </button>
@@ -2023,115 +2023,32 @@
             nextQuestion();
         }
 
-        function initSpeechRecognition() {
-            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-            if (!SpeechRecognition) return;
-
-            if (recognition) {
-                try { recognition.abort(); } catch(e) {}
-            }
-
-            recognition = new SpeechRecognition();
-            recognition.lang = 'zh-TW';
-            recognition.continuous = false;
-            recognition.interimResults = true;
-
-            recognition.onresult = (event) => {
-                if (isPaused || !isAnswering) return;
-                let interimTranscript = '';
-                let finalTranscript = '';
-
-                for (let i = event.resultIndex; i < event.results.length; ++i) {
-                    if (event.results[i].isFinal) {
-                        finalTranscript += event.results[i][0].transcript;
-                    } else {
-                        interimTranscript += event.results[i][0].transcript;
-                    }
-                }
-
-                const transcriptText = finalTranscript || interimTranscript;
-                lastTranscript = transcriptText;
-                document.getElementById('transcript').innerText = transcriptText;
-
-                if (finalTranscript) {
-                    processSpokenAnswer(finalTranscript);
-                }
-            };
-
-            recognition.onend = () => {
-                if (isAnswering && !isPaused && personalEnableSpeech) {
-                    try { recognition.start(); } catch (e) {}
-                }
-            };
-
-            try { recognition.start(); } catch(e) {}
-        }
-
-        async function manualStartSpeech() {
-            if (!personalEnableSpeech) {
-                showToast("語音辨識功能未開啟，請使用下方鍵盤作答！", false);
-                return;
-            }
-            if (!isAnswering || isPaused) return;
-            const micStatus = document.getElementById('mic-status-text');
-            micStatus.innerHTML = `<i class="fa-solid fa-spinner fa-spin text-yellow-200"></i> 連線麥克風...`;
-
-            try {
-                if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-                    await navigator.mediaDevices.getUserMedia({ audio: true });
-                }
-                initSpeechRecognition();
-                micStatus.innerHTML = `<i class="fa-solid fa-microphone text-green-300"></i> 麥克風聆聽中... (口述或用鍵盤)`;
-            } catch (err) {
-                micStatus.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-amber-300"></i> 麥克風受阻，請使用鍵盤作答`;
-            }
-        }
-
-        function pressKey(key) {
-            const input = document.getElementById('manual-input');
-            if (key === 'clear') {
-                input.value = '';
-                lastTranscript = '';
-                document.getElementById('transcript').innerText = '（已清除）';
-            } else if (key === 'back') {
-                input.value = input.value.slice(0, -1);
-            } else {
-                input.value += key;
-            }
-        }
-
         function nextQuestion() {
             if (currentIndex >= questions.length) {
                 endGame("挑戰完成！");
                 return;
             }
 
+            isAnswering = true;
             document.getElementById('current-index').innerText = currentIndex + 1;
             const currentQ = questions[currentIndex];
             const displayText = currentQ.display ? currentQ.display : `${currentQ.a} ${currentQ.op} ${currentQ.b} = ?`;
             document.getElementById('card-question').innerText = displayText;
+            document.getElementById('transcript').innerText = personalEnableSpeech ? '（聆聽中...）' : '（已關閉語音）';
             document.getElementById('manual-input').value = '';
+            document.getElementById('mic-status-text').innerHTML = personalEnableSpeech
+                ? `<i class="fa-solid fa-microphone text-red-300"></i> 請說出答案或用下方鍵盤作答`
+                : `<i class="fa-solid fa-keyboard text-amber-200"></i> 語音已關閉，請使用下方鍵盤作答`;
             lastTranscript = '';
 
-            const micText = document.getElementById('mic-status-text');
-            const transcriptBar = document.getElementById('transcript');
-
-            if (personalEnableSpeech) {
-                transcriptBar.innerText = '（聆聽中...）';
-                micText.innerHTML = `<i class="fa-solid fa-microphone text-red-300"></i> 請說出答案或用下方鍵盤作答`;
-            } else {
-                transcriptBar.innerText = '（語音辨識已關閉）';
-                micText.innerHTML = `<i class="fa-solid fa-keyboard text-amber-200"></i> 語音已關閉，請使用下方鍵盤作答`;
-            }
-
-            isAnswering = true;
             if (recognition && !isPaused && personalEnableSpeech) {
                 try { recognition.start(); } catch (e) {}
             }
 
             timeLeft = timeLimit;
             document.getElementById('time-left').innerText = timeLeft;
-            document.getElementById('timer-box').className = "flex items-center gap-1.5 px-3 py-1 bg-amber-100 text-amber-800 rounded-full font-bold text-xs md:text-sm";
+            document.getElementById('timer-box').classList.remove('bg-red-100', 'text-red-800');
+            document.getElementById('timer-box').classList.add('bg-amber-100', 'text-amber-800');
 
             clearInterval(timer);
             timer = setInterval(() => {
@@ -2139,7 +2056,8 @@
                 timeLeft--;
                 document.getElementById('time-left').innerText = timeLeft;
                 if (timeLeft <= 2) {
-                    document.getElementById('timer-box').className = "flex items-center gap-1.5 px-3 py-1 bg-red-100 text-red-800 rounded-full font-bold text-xs md:text-sm animate-bounce";
+                    document.getElementById('timer-box').classList.remove('bg-amber-100', 'text-amber-800');
+                    document.getElementById('timer-box').classList.add('bg-red-100', 'text-red-800');
                 }
                 if (timeLeft <= 0) {
                     clearInterval(timer);
@@ -2152,12 +2070,12 @@
             if (!isAnswering) return;
             isAnswering = false;
             stopRecognition();
-            
+
             const qStr = currentQ.display ? currentQ.display : `${currentQ.a} ${currentQ.op} ${currentQ.b}`;
             wrongRecords.push({
                 question: qStr,
                 status: '時間到未作答',
-                userAns: lastTranscript ? lastTranscript : '逾時',
+                userAns: lastTranscript ? lastTranscript : '無',
                 correctAns: currentQ.ans
             });
 
@@ -2181,17 +2099,15 @@
                 micStatus.innerHTML = `<i class="fa-solid fa-pause text-amber-300"></i> 遊戲暫停中`;
             } else {
                 const currentQ = questions[currentIndex];
-                card.innerText = currentQ.display ? currentQ.display : `${currentQ.a} ${currentQ.op} ${currentQ.b} = ?`;
-                
-                if (personalEnableSpeech) {
-                    micStatus.innerHTML = `<i class="fa-solid fa-microphone text-red-300"></i> 請說出答案或用下方鍵盤作答`;
-                    isAnswering = true;
-                    if (recognition) {
-                        try { recognition.start(); } catch(e) {}
-                    }
-                } else {
-                    micStatus.innerHTML = `<i class="fa-solid fa-keyboard text-amber-200"></i> 語音已關閉，請使用下方鍵盤作答`;
-                    isAnswering = true;
+                const displayText = currentQ.display ? currentQ.display : `${currentQ.a} ${currentQ.op} ${currentQ.b} = ?`;
+                card.innerText = displayText;
+                micStatus.innerHTML = personalEnableSpeech
+                    ? `<i class="fa-solid fa-microphone text-red-300"></i> 請說出答案或用下方鍵盤作答`
+                    : `<i class="fa-solid fa-keyboard text-amber-200"></i> 語音已關閉，請使用下方鍵盤作答`;
+
+                isAnswering = true;
+                if (recognition && personalEnableSpeech) {
+                    try { recognition.start(); } catch (e) {}
                 }
 
                 timer = setInterval(() => {
@@ -2199,7 +2115,8 @@
                     timeLeft--;
                     document.getElementById('time-left').innerText = timeLeft;
                     if (timeLeft <= 2) {
-                        document.getElementById('timer-box').className = "flex items-center gap-1.5 px-3 py-1 bg-red-100 text-red-800 rounded-full font-bold text-xs md:text-sm animate-bounce";
+                        document.getElementById('timer-box').classList.remove('bg-amber-100', 'text-amber-800');
+                        document.getElementById('timer-box').classList.add('bg-red-100', 'text-red-800');
                     }
                     if (timeLeft <= 0) {
                         clearInterval(timer);
@@ -2211,6 +2128,7 @@
 
         function updatePauseButtonUI() {
             const btn = document.getElementById('pause-btn');
+            if (!btn) return;
             if (isPaused) {
                 btn.innerHTML = `<i class="fa-solid fa-play"></i> 繼續遊戲`;
                 btn.className = "py-2.5 bg-green-600 hover:bg-green-700 text-white font-bold rounded-xl shadow transition flex items-center justify-center gap-2 text-sm";
@@ -2227,23 +2145,24 @@
             isPaused = false;
 
             for (let i = currentIndex; i < questions.length; i++) {
-                const q = questions[i];
+                const qStr = questions[i].display ? questions[i].display : `${questions[i].a} ${questions[i].op} ${questions[i].b}`;
                 wrongRecords.push({
-                    question: q.display ? q.display : `${q.a} ${q.op} ${q.b}`,
+                    question: qStr,
                     status: '未作答(中止)',
                     userAns: '未作答',
-                    correctAns: q.ans
+                    correctAns: questions[i].ans
                 });
             }
             endGame("挑戰已中止");
         }
 
         function processSpokenAnswer(text) {
-            if (!isAnswering || isPaused) return;
+            if (!isAnswering || isPaused || !personalEnableSpeech) return;
+
             text = text.replace(/把|爸|吧|爬/g, '八')
                        .replace(/求|走|酒|久/g, '九')
                        .replace(/是|事|市|室/g, '四');
-            
+
             document.getElementById('transcript').innerText = text;
 
             const numbers = text.match(/\d+/g);
@@ -2268,8 +2187,6 @@
             };
 
             if (str === '一千' || str === '千') return 1000;
-            if (str === '一百' || str === '百') return 100;
-            if (str === '十' || str === '一十') return 10;
 
             if (str.includes('千') || str.includes('百') || str.includes('十')) {
                 let val = 0;
@@ -2296,7 +2213,7 @@
                     }
                 }
                 val += temp;
-                if (hasCN && val >= 0) return val;
+                if (hasCN && val > 0) return val;
             }
 
             let foundDigits = [];
@@ -2318,7 +2235,7 @@
         }
 
         function checkAnswer(userAns, rawText) {
-            if (!isAnswering || isPaused) return;
+            if (!isAnswering || isPaused || currentIndex >= questions.length) return;
             isAnswering = false;
             stopRecognition();
             clearInterval(timer);
@@ -2341,15 +2258,121 @@
             }
 
             currentIndex++;
-            setTimeout(nextQuestion, 800);
+            setTimeout(nextQuestion, 600);
         }
 
         function showFeedback(isCorrect) {
             const card = document.getElementById('card-question');
+            if (!card) return;
             if (isCorrect) {
                 card.innerHTML = `<span class="text-green-300 animate-pulse">正確! ⭕</span>`;
             } else {
                 card.innerHTML = `<span class="text-red-300 animate-pulse">錯誤! ❌</span>`;
+            }
+        }
+
+        function checkAutoSubmitPersonal() {
+            if (!isAnswering || isPaused || currentIndex >= questions.length) return;
+            const input = document.getElementById('manual-input');
+            if (!input || input.value.trim() === '') return;
+            const val = parseInt(input.value, 10);
+            const currentQ = questions[currentIndex];
+            if (!isNaN(val) && currentQ && Number(val) === Number(currentQ.ans)) {
+                checkAnswer(val, val.toString());
+            }
+        }
+
+        function pressKey(key) {
+            if (!isAnswering || isPaused) return;
+            const input = document.getElementById('manual-input');
+            if (!input) return;
+            if (key === 'clear') {
+                input.value = '';
+                lastTranscript = '';
+                document.getElementById('transcript').innerText = '（已清除）';
+            } else if (key === 'back') {
+                input.value = input.value.slice(0, -1);
+            } else {
+                input.value += key;
+                checkAutoSubmitPersonal();
+            }
+        }
+
+        function initSpeechRecognition() {
+            if (!personalEnableSpeech) return;
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            if (!SpeechRecognition) {
+                const micText = document.getElementById('mic-status-text');
+                if (micText) micText.innerHTML = `<i class="fa-solid fa-keyboard text-amber-200"></i> 請使用下方螢幕鍵盤作答`;
+                return;
+            }
+
+            if (recognition) {
+                try { recognition.abort(); } catch(e) {}
+            }
+
+            recognition = new SpeechRecognition();
+            recognition.lang = 'zh-TW';
+            recognition.continuous = false;
+            recognition.interimResults = true;
+
+            recognition.onresult = (event) => {
+                if (isPaused || !isAnswering || !personalEnableSpeech) return;
+                let interimTranscript = '';
+                let finalTranscript = '';
+
+                for (let i = event.resultIndex; i < event.results.length; ++i) {
+                    if (event.results[i].isFinal) {
+                        finalTranscript += event.results[i][0].transcript;
+                    } else {
+                        interimTranscript += event.results[i][0].transcript;
+                    }
+                }
+
+                const transcriptText = finalTranscript || interimTranscript;
+                lastTranscript = transcriptText;
+                const trEl = document.getElementById('transcript');
+                if (trEl) trEl.innerText = transcriptText;
+
+                if (finalTranscript) {
+                    processSpokenAnswer(finalTranscript);
+                }
+            };
+
+            recognition.onerror = (event) => {
+                if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+                    const micText = document.getElementById('mic-status-text');
+                    if (micText) micText.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-amber-300"></i> 無麥克風權限，請使用下方大鍵盤作答`;
+                }
+            };
+
+            recognition.onend = () => {
+                if (isAnswering && !isPaused && personalEnableSpeech) {
+                    try { recognition.start(); } catch (e) {}
+                }
+            };
+        }
+
+        async function manualStartSpeech() {
+            if (!personalEnableSpeech) {
+                showToast("已關閉語音辨識，請使用下方數字大鍵盤作答", false);
+                return;
+            }
+            if (!isAnswering || isPaused) return;
+            const micStatus = document.getElementById('mic-status-text');
+            if (micStatus) micStatus.innerHTML = `<i class="fa-solid fa-spinner fa-spin text-yellow-200"></i> 正在連線麥克風...`;
+
+            try {
+                if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+                    await navigator.mediaDevices.getUserMedia({ audio: true });
+                }
+                if (!recognition) {
+                    initSpeechRecognition();
+                }
+                recognition.start();
+                if (micStatus) micStatus.innerHTML = `<i class="fa-solid fa-microphone text-green-300"></i> 麥克風聆聽中... (請口述或用鍵盤)`;
+            } catch (err) {
+                if (micStatus) micStatus.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-amber-300"></i> 麥克風受阻，請使用下方螢幕鍵盤作答`;
             }
         }
 
@@ -3753,59 +3776,69 @@
                 input.value = input.value.slice(0, -1);
             } else {
                 input.value += key;
+                checkAutoSubmitComp();
             }
         }
 
-        function nextCompQuestion() {
-            if (arenaState?.status !== 'playing') {
-                stopCompSpeechRecognition();
-                return;
-            }
-
-            if (!compQuestionPool || compQuestionPool.length === 0) {
-                compQuestionPool = buildQuestionsByMode(arenaState.topic, arenaState.mode);
-            }
-
-            const randIdx = Math.floor(Math.random() * compQuestionPool.length);
-            compCurrentQ = compQuestionPool[randIdx];
-
-            const qStr = compCurrentQ.display ? compCurrentQ.display : `${compCurrentQ.a} ${compCurrentQ.op} ${compCurrentQ.b} = ?`;
-            document.getElementById('comp-card-question').innerText = qStr;
-            document.getElementById('comp-manual-input').value = '';
-            
-            const trElem = document.getElementById('comp-transcript');
-            if (trElem) trElem.innerText = '（聆聽中...）';
-            compLastTranscript = '';
-
-            isCompAnswering = true;
-            if (arenaState.enableSpeech !== false) {
-                if (!compRecognition) initCompSpeechRecognition();
-                else {
-                    try { compRecognition.start(); } catch(e) {}
-                }
+        function checkAutoSubmitComp() {
+            if (!isCompAnswering || !compCurrentQ || arenaState?.status !== 'playing') return;
+            const input = document.getElementById('comp-manual-input');
+            if (!input || input.value.trim() === '') return;
+            const val = parseInt(input.value, 10);
+            if (!isNaN(val) && Number(val) === Number(compCurrentQ.ans)) {
+                submitCompAnswer(val);
             }
         }
 
         function submitCompManualAnswer() {
-            const val = parseInt(document.getElementById('comp-manual-input').value, 10);
+            const input = document.getElementById('comp-manual-input');
+            if (!input) return;
+            const val = parseInt(input.value, 10);
             if (!isNaN(val)) {
                 submitCompAnswer(val);
             }
         }
 
-        function submitCompAnswer(ansVal) {
-            if (!isCompAnswering || !compCurrentQ || arenaState?.status !== 'playing') return;
+        function nextCompQuestion() {
+            if (!arenaState || arenaState.status !== 'playing') return;
+            if (!compQuestionPool || compQuestionPool.length === 0) {
+                compQuestionPool = buildQuestionsByMode(arenaState.topic, arenaState.mode);
+            }
+            const randIdx = Math.floor(Math.random() * compQuestionPool.length);
+            compCurrentQ = compQuestionPool[randIdx];
+            isCompAnswering = true;
+
+            const displayText = compCurrentQ.display
+                ? compCurrentQ.display
+                : `${compCurrentQ.a} ${compCurrentQ.op} ${compCurrentQ.b} = ?`;
+            document.getElementById('comp-card-question').innerText = displayText;
+            document.getElementById('comp-manual-input').value = '';
+            const trElem = document.getElementById('comp-transcript');
+            if (trElem) trElem.innerText = '（等待中...）';
+        }
+
+        function submitCompAnswer(userAns) {
+            if (!isCompAnswering || !compCurrentQ || !arenaState || arenaState.status !== 'playing') return;
             isCompAnswering = false;
 
-            const isCorrect = (Number(ansVal) === Number(compCurrentQ.ans));
-            const feedbackText = document.getElementById('comp-feedback-text');
+            const isCorrect = (Number(userAns) === Number(compCurrentQ.ans));
+            const card = document.getElementById('comp-card-question');
+            const feedbackEl = document.getElementById('comp-feedback-text');
 
             if (isCorrect) {
-                myCurrentScore += 1;
-                feedbackText.innerHTML = `<span class="text-green-600 font-extrabold text-sm animate-pulse">⭕ 答對！+1 分！</span>`;
+                myCurrentScore++;
+                if (card) card.innerHTML = `<span class="text-green-300 animate-pulse">答對 +1！⭕</span>`;
+                if (feedbackEl) {
+                    feedbackEl.innerText = `太棒了！答對 +1 分（目前 ${myCurrentScore} 分）`;
+                    feedbackEl.className = "text-center text-xs font-extrabold text-emerald-600 py-1";
+                }
             } else {
                 myCurrentScore = Math.max(0, myCurrentScore - 1);
-                feedbackText.innerHTML = `<span class="text-red-500 font-extrabold text-sm animate-pulse">❌ 答錯！扣 1 分（正確答案：${compCurrentQ.ans}）</span>`;
+                if (card) card.innerHTML = `<span class="text-red-300 animate-pulse">答錯 -1！❌</span>`;
+                if (feedbackEl) {
+                    feedbackEl.innerText = `可惜答錯了（正確答案：${compCurrentQ.ans}），扣 1 分`;
+                    feedbackEl.className = "text-center text-xs font-extrabold text-rose-600 py-1";
+                }
             }
 
             document.getElementById('student-my-score').innerText = myCurrentScore;
