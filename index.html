@@ -1105,6 +1105,8 @@
         let myPlayerName = '';
         let myCurrentScore = 0;
         let compQuestionPool = [];
+        let compShuffledDeck = []; // 單一選手專屬不重複洗牌題庫佇列
+        let lastCompQKey = '';     // 記錄上一題唯一識別字串，防止跨輪重新洗牌時連續出現同一題
         let compCurrentQ = null;
         let compRecognition = null;
         let isCompAnswering = false;
@@ -2951,6 +2953,19 @@
                                     return;
                                 }
                                 if (!arenaState.players) arenaState.players = {};
+
+                                // 檢查是否與已存在選手同名（排除自己更新分數的情況）
+                                const normalizedNewName = String(pData.name || '').trim().toLowerCase();
+                                const isDuplicate = Object.values(arenaState.players).some(
+                                    existing => existing.id !== pData.id && String(existing.name || '').trim().toLowerCase() === normalizedNewName
+                                );
+                                if (isDuplicate) {
+                                    const { doc, setDoc } = window.fbModules;
+                                    const dupRef = doc(fbDb, 'artifacts', APP_ID, 'public', 'data', 'arenas', code, 'players', pData.id);
+                                    setDoc(dupRef, { id: pData.id, duplicateRejected: true }, { merge: true }).catch(() => {});
+                                    return;
+                                }
+
                                 arenaState.players[pData.id] = pData;
                                 changed = true;
 
@@ -3087,10 +3102,32 @@
 
             if (data.type === 'PLAYER_JOIN') {
                 const player = data.player;
+                if (!arenaState.players) arenaState.players = {};
+
+                // 檢查是否與目前擂台內其他選手同名
+                const normalizedNewName = String(player.name || '').trim().toLowerCase();
+                const isDuplicate = Object.values(arenaState.players).some(
+                    existing => existing.id !== player.id && String(existing.name || '').trim().toLowerCase() === normalizedNewName
+                );
+                if (isDuplicate) {
+                    const rejectPayload = {
+                        type: 'DUPLICATE_NAME_REJECTED',
+                        arenaId: currentArenaId,
+                        playerId: player.id,
+                        name: player.name
+                    };
+                    if (conn && conn.open) {
+                        try { conn.send(rejectPayload); } catch(e) {}
+                    }
+                    if (broadcastChannel) {
+                        try { broadcastChannel.postMessage(rejectPayload); } catch(e) {}
+                    }
+                    return;
+                }
+
                 if (arenaState.kickedPlayers && arenaState.kickedPlayers[player.id]) {
                     delete arenaState.kickedPlayers[player.id];
                 }
-                if (!arenaState.players) arenaState.players = {};
                 arenaState.players[player.id] = player;
                 
                 broadcastToAllStudents({ type: 'ARENA_STATE_SYNC', state: arenaState });
@@ -3178,7 +3215,7 @@
 
             if (isFbReady && fbDb && window.fbModules) {
                 try {
-                    const { doc, getDoc, setDoc, onSnapshot } = window.fbModules;
+                    const { doc, getDoc, getDocs, collection, setDoc, onSnapshot } = window.fbModules;
                     const arenaDocRef = doc(fbDb, 'artifacts', APP_ID, 'public', 'data', 'arenas', code);
                     const snap = await getDoc(arenaDocRef);
 
@@ -3188,6 +3225,29 @@
                             showToast("該擂台已被老師關閉或解散！", false);
                             currentArenaId = null;
                             isStudentInArena = false;
+                            return;
+                        }
+
+                        // 檢查雲端擂台是否已有同名選手（同時比對主房間 players 與 players 子集合）
+                        const normalizedTargetName = name.toLowerCase();
+                        const existingInMain = Object.values(arenaData.players || {}).some(
+                            p => p && !p.kicked && !p.duplicateRejected && String(p.name || '').trim().toLowerCase() === normalizedTargetName
+                        );
+                        let existingInSub = false;
+                        if (!existingInMain) {
+                            try {
+                                const playersSnap = await getDocs(collection(fbDb, 'artifacts', APP_ID, 'public', 'data', 'arenas', code, 'players'));
+                                playersSnap.forEach(d => {
+                                    const pd = d.data();
+                                    if (pd && !pd.kicked && !pd.duplicateRejected && String(pd.name || '').trim().toLowerCase() === normalizedTargetName) {
+                                        existingInSub = true;
+                                    }
+                                });
+                            } catch (e) {}
+                        }
+
+                        if (existingInMain || existingInSub) {
+                            handleDuplicateNameRejected(name);
                             return;
                         }
 
@@ -3222,6 +3282,10 @@
                             if (!isStudentInArena || isTeacherHost) return;
                             if (playerSnap.exists()) {
                                 const pData = playerSnap.data();
+                                if (pData && pData.duplicateRejected) {
+                                    handleDuplicateNameRejected(name);
+                                    return;
+                                }
                                 if (pData && pData.kicked) {
                                     handleStudentKicked();
                                     return;
@@ -3271,6 +3335,10 @@
                                 }
                                 const myPSnap = await getDoc(pRef);
                                 if (!isStudentInArena) return;
+                                if (myPSnap.exists() && myPSnap.data().duplicateRejected) {
+                                    handleDuplicateNameRejected(name);
+                                    return;
+                                }
                                 if (myPSnap.exists() && myPSnap.data().kicked) {
                                     handleStudentKicked();
                                     return;
@@ -3321,6 +3389,8 @@
                         if (!data || !isStudentInArena) return;
                         if (data.type === 'ARENA_DISMISSED') {
                             handleStudentArenaDismissed();
+                        } else if (data.type === 'DUPLICATE_NAME_REJECTED' && data.playerId === myPlayerId) {
+                            handleDuplicateNameRejected(data.name || name);
                         } else if (data.type === 'PLAYER_KICKED' && data.playerId === myPlayerId) {
                             handleStudentKicked();
                         } else if (data.type === 'ARENA_STATE_SYNC') {
@@ -3337,22 +3407,65 @@
                     });
 
                     clientConn.on('close', () => {
-                        if (!isFbReady && !isTeacherHost && currentArenaId && isStudentInArena) {
+                        if (isStudentInArena && !isTeacherHost && (!isFbReady || !fbDb)) {
                             handleStudentArenaDismissed();
                         }
                     });
 
-                    clientConn.on('error', () => {
-                        if (isStudentInArena) connectViaBroadcastOnly(code, name);
+                    clientConn.on('error', (err) => {
+                        console.info("PeerJS 學生連線提示:", err);
+                        connectViaBroadcastOnly(code, name);
                     });
                 });
 
-                clientPeer.on('error', () => {
-                    if (isStudentInArena) connectViaBroadcastOnly(code, name);
+                clientPeer.on('error', (err) => {
+                    console.info("PeerJS 客戶端提示 (將以雲端/本地廣播保持連線):", err.type || err);
+                    connectViaBroadcastOnly(code, name);
                 });
             } catch (e) {
-                if (isStudentInArena) connectViaBroadcastOnly(code, name);
+                console.info("PeerJS 客戶端已安全降級:", e.message || e);
+                connectViaBroadcastOnly(code, name);
             }
+        }
+
+        function handleDuplicateNameRejected(dupName) {
+            isStudentInArena = false;
+            currentArenaId = null;
+            arenaState = null;
+            hasStudentRegisteredInRoom = false;
+
+            if (kickCheckInterval) {
+                clearInterval(kickCheckInterval);
+                kickCheckInterval = null;
+            }
+            if (compNextQTimer) clearTimeout(compNextQTimer);
+            if (countdownTimer) clearInterval(countdownTimer);
+            isCompAnswering = false;
+            stopCompSpeechRecognition();
+            if (arenaUnsubDoc) {
+                try { arenaUnsubDoc(); } catch(e) {}
+                arenaUnsubDoc = null;
+            }
+            if (arenaUnsubMyPlayer) {
+                try { arenaUnsubMyPlayer(); } catch(e) {}
+                arenaUnsubMyPlayer = null;
+            }
+            if (clientConn) {
+                try { clientConn.close(); } catch(e) {}
+                clientConn = null;
+            }
+            if (clientPeer) {
+                try { clientPeer.destroy(); } catch(e) {}
+                clientPeer = null;
+            }
+
+            showJoinArenaView();
+            const nameInput = document.getElementById('join-player-name');
+            if (nameInput) {
+                nameInput.focus();
+                nameInput.select();
+            }
+            showToast(`⚠️ 擂台內已有相同名稱「${dupName}」，請更換名稱（例如加上座號）後再進入！`, false);
         }
 
         function handleStudentKicked() {
@@ -3467,6 +3580,8 @@
                 } else if (!isTeacherHost && currentArenaId && isStudentInArena) {
                     if (msg.type === 'ARENA_DISMISSED' && (!msg.arenaId || msg.arenaId === currentArenaId)) {
                         handleStudentArenaDismissed();
+                    } else if (msg.type === 'DUPLICATE_NAME_REJECTED' && msg.playerId === myPlayerId && (!msg.arenaId || msg.arenaId === currentArenaId)) {
+                        handleDuplicateNameRejected(msg.name || myPlayerName);
                     } else if (msg.type === 'PLAYER_KICKED' && msg.playerId === myPlayerId && (!msg.arenaId || msg.arenaId === currentArenaId)) {
                         handleStudentKicked();
                     } else if (msg.type === 'ARENA_STATE_SYNC' && msg.state && msg.state.id === currentArenaId) {
@@ -3656,6 +3771,8 @@
             document.getElementById('comp-feedback-text').innerText = '答對 +1 分，答錯扣 1 分（最低 0 分）';
             setupCompSpeechUI(arenaState.enableSpeech !== false);
             compQuestionPool = buildQuestionsByMode(arenaState.topic, arenaState.mode);
+            compShuffledDeck = [];
+            lastCompQKey = '';
             nextCompQuestion();
         }
 
@@ -3791,7 +3908,7 @@
         }
 
         function checkAutoSubmitComp() {
-            if (!isCompAnswering || !compCurrentQ || arenaState?.status !== 'playing') return;
+            if (!isCompAnswering || !compCurrentQ || !arenaState || arenaState.status !== 'playing') return;
             const input = document.getElementById('comp-manual-input');
             if (!input || input.value.trim() === '') return;
             const val = parseInt(input.value, 10);
@@ -3802,11 +3919,31 @@
 
         function submitCompManualAnswer() {
             const input = document.getElementById('comp-manual-input');
-            if (!input) return;
+            if (!input || input.value.trim() === '') return;
             const val = parseInt(input.value, 10);
             if (!isNaN(val)) {
                 submitCompAnswer(val);
             }
+        }
+
+        function getCompQuestionKey(q) {
+            if (!q) return '';
+            return q.display ? q.display : `${q.a}${q.op}${q.b}`;
+        }
+
+        function refillCompShuffledDeck() {
+            const deck = [...compQuestionPool];
+            // Fisher-Yates 嚴格隨機洗牌演算法
+            for (let i = deck.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [deck[i], deck[j]] = [deck[j], deck[i]];
+            }
+            // 若題庫大於 1 題，確保重新洗牌後的第一題不會與上一輪最後一題相同（避免連續出現同一道題目）
+            if (deck.length > 1 && lastCompQKey && getCompQuestionKey(deck[0]) === lastCompQKey) {
+                const swapIdx = 1 + Math.floor(Math.random() * (deck.length - 1));
+                [deck[0], deck[swapIdx]] = [deck[swapIdx], deck[0]];
+            }
+            compShuffledDeck = deck;
         }
 
         function nextCompQuestion() {
@@ -3814,8 +3951,12 @@
             if (!compQuestionPool || compQuestionPool.length === 0) {
                 compQuestionPool = buildQuestionsByMode(arenaState.topic, arenaState.mode);
             }
-            const randIdx = Math.floor(Math.random() * compQuestionPool.length);
-            compCurrentQ = compQuestionPool[randIdx];
+            // 若當前洗牌題庫已全數出完，重新洗牌補充並避開上一題
+            if (!compShuffledDeck || compShuffledDeck.length === 0) {
+                refillCompShuffledDeck();
+            }
+            compCurrentQ = compShuffledDeck.shift();
+            lastCompQKey = getCompQuestionKey(compCurrentQ);
             isCompAnswering = true;
 
             const displayText = compCurrentQ.display
@@ -4238,19 +4379,24 @@
                 }
             }
 
+            const actionsBar = document.getElementById('arena-result-actions-bar');
             const rematchBtn = document.getElementById('arena-rematch-btn');
             const studentNotice = document.getElementById('student-rematch-waiting-notice');
             const leaveOrCloseBtn = document.getElementById('arena-leave-or-close-btn');
             if (isTeacherHost) {
+                if (actionsBar) actionsBar.className = "grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2";
                 rematchBtn.classList.remove('hidden');
                 studentNotice.classList.add('hidden');
                 if (leaveOrCloseBtn) {
+                    leaveOrCloseBtn.className = "py-2.5 bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold text-xs rounded-xl transition";
                     leaveOrCloseBtn.innerHTML = '<i class="fa-solid fa-power-off mr-1"></i> 關閉並解散擂台';
                 }
             } else {
+                if (actionsBar) actionsBar.className = "flex justify-center pt-2";
                 rematchBtn.classList.add('hidden');
                 studentNotice.classList.remove('hidden');
                 if (leaveOrCloseBtn) {
+                    leaveOrCloseBtn.className = "w-full max-w-xs py-2.5 px-6 bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold text-xs rounded-xl transition text-center shadow-sm";
                     leaveOrCloseBtn.innerHTML = '離開競賽擂台';
                 }
             }
